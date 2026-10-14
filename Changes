@@ -1,7 +1,7 @@
 Revision history for Chem-Structure-Parser
 
 
-0.039 2026-10-09 CDT
+0.039 2026-10-09 CDT (Claude Opus 5.5 helped)
 
  - A residue given a number its chain has already used is a residue of its
    own: a water written after TER under the protein's chain and number, or a

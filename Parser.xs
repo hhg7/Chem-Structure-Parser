@@ -8444,10 +8444,7 @@ written, as zero, because a structure left holding whatever Newx() found there
 is a trap for the next thing that sorts these.  The atom's name is read either
 way: it is what rmsd_wanted() selects on, and an atom that has none is left out
 under both pairings.*/
-static UV rmsd_keys(pTHX_ const structset *CSP_RESTRICT s, HV *CSP_RESTRICT tab,
-                    U32 *CSP_RESTRICT next, short int sel, bool ids,
-                    rmsd_key *CSP_RESTRICT out)
-{
+static UV rmsd_keys(pTHX_ const structset *CSP_RESTRICT s, HV *CSP_RESTRICT tab, U32 *CSP_RESTRICT next, short int sel, bool ids, rmsd_key *CSP_RESTRICT out){
 	UV n = 0, c, r, i;
 	for (c = 0; c < s->n_chain; c++) {
 		const U32 cid = ids
@@ -8482,10 +8479,7 @@ same atom name twice in one residue, which this module's own reader cannot
 produce (alternate conformers of an atom are one entry with a list of
 conformers) but a structure assembled elsewhere can -- so the whole run is
 passed over rather than paired in whatever order it happens to be in.*/
-static UV rmsd_pair_by_key(const rmsd_key *CSP_RESTRICT a, UV na,
-                           const rmsd_key *CSP_RESTRICT b, UV nb,
-                           UV *CSP_RESTRICT ia, UV *CSP_RESTRICT ib)
-{
+static UV rmsd_pair_by_key(const rmsd_key *CSP_RESTRICT a, UV na, const rmsd_key *CSP_RESTRICT b, UV nb, UV *CSP_RESTRICT ia, UV *CSP_RESTRICT ib){
 	UV i = 0, j = 0, n = 0;
 	while (i < na && j < nb) {
 		const int c = rmsd_key_ord(&a[i], &b[j]);
@@ -8649,8 +8643,7 @@ this file a pointer parameter goes without: they are array parameters, and the
 portable spelling of the qualifier on one of those is C99's `NV s[restrict
 3][3]', which the pre-C99 fallbacks the macro exists for do not take.  They are
 two distinct locals of rmsd_measure() and nothing else can reach them.*/
-static void qcp_rotation(NV s[3][3], NV e0, NV rot[3][3])
-{
+static void qcp_rotation(NV s[3][3], NV e0, NV rot[3][3]){
 	const NV Sxx = s[0][0], Sxy = s[0][1], Sxz = s[0][2];
 	const NV Syx = s[1][0], Syy = s[1][1], Syz = s[1][2];
 	const NV Szx = s[2][0], Szy = s[2][1], Szz = s[2][2];
@@ -8812,20 +8805,13 @@ rot and tran come back as b = rot . a + tran, which is the move that puts the
 first structure on the second; both are the identity when there was no fit.
 Unqualified, for the reason qcp_rotation() gives: they are array parameters and
 the qualifier has no portable spelling on one.*/
-static NV rmsd_measure(const structset *CSP_RESTRICT A, const structset *CSP_RESTRICT B,
-                       const UV *CSP_RESTRICT ia, const UV *CSP_RESTRICT ib, UV n,
-                       bool fit, NV rot[3][3], NV tran[3])
-{
-	NV acx = 0.0, acy = 0.0, acz = 0.0, bcx = 0.0, bcy = 0.0, bcz = 0.0;
-	NV sum = 0.0;
-	UV i;
-	unsigned short p, q;
-
+static NV rmsd_measure(const structset *CSP_RESTRICT A, const structset *CSP_RESTRICT B, const UV *CSP_RESTRICT ia, const UV *CSP_RESTRICT ib, UV n, bool fit, NV rot[3][3], NV tran[3]){
+	if (n == 0) return 0.0;
+	NV acx = 0.0, acy = 0.0, acz = 0.0, bcx = 0.0, bcy = 0.0, bcz = 0.0, sum = 0.0;
 	Zero(rot, 1, NV[3][3]);
 	rot[0][0] = rot[1][1] = rot[2][2] = 1.0;
 	Zero(tran, 3, NV);
-	if (n == 0) return 0.0;
-
+	UV i;
 	if (fit) {
 		NV s[3][3], e0 = 0.0;
 		for (i = 0; i < n; i++) {
@@ -8848,9 +8834,9 @@ static NV rmsd_measure(const structset *CSP_RESTRICT A, const structset *CSP_RES
 		{
 			const NV ac[3] = { acx, acy, acz };
 			const NV bc[3] = { bcx, bcy, bcz };
-			for (p = 0; p < 3; p++) {
+			for (unsigned short p = 0; p < 3; p++) {
 				NV t = bc[p];
-				for (q = 0; q < 3; q++) t -= rot[p][q] * ac[q];
+				for (unsigned short q = 0; q < 3; q++) t -= rot[p][q] * ac[q];
 				tran[p] = t;
 			}
 		}
@@ -8879,25 +8865,17 @@ typedef struct {
 	AV **mrow, **crow;
 } rmsd_work;
 
-static void rmsd_work_free(pTHX_ rmsd_work *CSP_RESTRICT w)
-{
+static void rmsd_work_free(pTHX_ rmsd_work *CSP_RESTRICT w){
 	UV i;
 	if (w->set) for (i = 0; i < w->n_set; i++) set_free(aTHX_ &w->set[i]);
 	if (w->key) for (i = 0; i < w->n_set; i++) Safefree(w->key[i]);
-	Safefree(w->set);
-	Safefree(w->key);
-	Safefree(w->nkey);
-	Safefree(w->ia);
-	Safefree(w->ib);
-	Safefree(w->mrow);
-	Safefree(w->crow);
+	Safefree(w->set);	Safefree(w->key);	Safefree(w->nkey);	Safefree(w->ia);	Safefree(w->ib);	Safefree(w->mrow);	Safefree(w->crow);
 	Zero(w, 1, rmsd_work);
 }
 
 /*No CSP_RESTRICT on the parameter: the prototype is SAVEDESTRUCTOR_X's, not
 this file's.*/
-static void rmsd_work_free_cb(pTHX_ void *p)
-{
+static void rmsd_work_free_cb(pTHX_ void *p){
 	rmsd_work_free(aTHX_ (rmsd_work *)p);
 }
 
@@ -8907,11 +8885,7 @@ index the value.
 
 Perl has already checked these -- this is the backstop for a caller who reaches
 _rmsd() directly -- so the message only has to be true, not helpful.*/
-static short int rmsd_word(pTHX_ HV *CSP_RESTRICT o, const char *CSP_RESTRICT k,
-                           const char *const *CSP_RESTRICT words,
-                           const char *CSP_RESTRICT list, short int dflt,
-                           const char *CSP_RESTRICT who)
-{
+static short int rmsd_word(pTHX_ HV *CSP_RESTRICT o, const char *CSP_RESTRICT k, const char *const *CSP_RESTRICT words, const char *CSP_RESTRICT list, short int dflt,const char *CSP_RESTRICT who){
 	SV *v = opt_get(aTHX_ o, k);
 	if (!v) return dflt;
 	for (unsigned short i = 0; words[i]; i++) if (strEQ(SvPV_nolen(v), words[i])) return i;
@@ -8929,16 +8903,12 @@ One set_build() per structure and not one per pair: the walk is the expensive
 part -- it is the thing notes.txt says not to do twice -- and twenty models
 make a hundred and ninety pairs out of twenty walks.  Same for the key lists,
 which are built and sorted once each and merged pairwise.*/
-static HV *rmsd_do(pTHX_ AV *CSP_RESTRICT sets, HV *CSP_RESTRICT o,
-                   const char *CSP_RESTRICT who)
-{
+static HV *rmsd_do(pTHX_ AV *CSP_RESTRICT sets, HV *CSP_RESTRICT o, const char *CSP_RESTRICT who){
 	//in RS_* order and in RM_* order: rmsd_word() returns the index
 	static const char *const sel_words[] = { "all", "heavy", "backbone", "ca", NULL };
 	static const char *const match_words[] = { "key", "order", NULL };
-	const short int sel = rmsd_word(aTHX_ o, "select", sel_words,
-	                                "'all', 'heavy', 'backbone' or 'ca'", RS_ALL, who);
-	const short int match = rmsd_word(aTHX_ o, "match", match_words,
-	                                  "'key' or 'order'", RM_KEY, who);
+	const short int sel = rmsd_word(aTHX_ o, "select", sel_words, "'all', 'heavy', 'backbone' or 'ca'", RS_ALL, who);
+	const short int match = rmsd_word(aTHX_ o, "match", match_words, "'key' or 'order'", RM_KEY, who);
 	const bool fit = opt_bool(aTHX_ o, "fit", TRUE);
 	const bool want_transform = opt_bool(aTHX_ o, "transform", FALSE);
 	const IV min_atoms = opt_iv(aTHX_ o, "min_atoms", 3);
