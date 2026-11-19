@@ -20,10 +20,11 @@ set -e
 
 # The version dzil is about to build, read from the one place it is set:
 # dist.ini's [VersionFromModule] takes it from this same line.  Needed below to
-# name the tarball to list and the build to record in the commit message.  This
-# module writes it unquoted, where SimpleFlow quotes it, so the pattern is not
-# the same one.
-VERSION=$(sed -n 's/^our $VERSION = \([0-9][0-9.]*\);.*$/\1/p' lib/Chem/Structure/Parser.pm)
+# name the tarball to list and the build to record in the commit message.  The
+# module quotes it, because an unquoted 0.040 is the number 0.04 and stringifies
+# without the trailing zero that Changes and the tarball name carry; the
+# optional quotes in the pattern keep an unquoted line readable too.
+VERSION=$(sed -n "s/^our \$VERSION = '\{0,1\}\([0-9][0-9.]*\)'\{0,1\};.*\$/\1/p" lib/Chem/Structure/Parser.pm)
 if [ -z "$VERSION" ]; then
 	echo "dzil.sh: no \$VERSION found in lib/Chem/Structure/Parser.pm" >&2
 	exit 1

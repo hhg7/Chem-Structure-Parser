@@ -324,3 +324,109 @@ different summation order in the answer.  A second copy of the deviation loop
 with the identity rotation left out, for `fit => 0`, measured nothing at all:
 the loop is bound by gathering `x[ia[i]]` out of three arrays, not by the nine
 multiplies.  Both were written, measured and taken out again.
+
+# What a conversion costs, and why the writer is in the reader
+
+`convert()` could have been written on top of `structure_info()` -- read the
+structure into its hash of hashes, walk the hash, print records -- and the
+first thing measured was what that would have cost before any writing was
+done.  Reading 2wy2, the largest entry in PDBbind v2020 (33 MB, 411,648
+atoms), with `structure_info(model => 'all', features => 0)` takes 0.96 s and
+peaks at 530 MB; reading 4fqr (15 MB, 90,792 atoms) takes 0.31 s and 147 MB.
+Every atom is built into a hash to be read back out of it once, and the hash is
+most of the memory.
+
+So the readers take a writer instead.  `parse_buf()` and `parse_cif_buf()` are
+handed a `cv_w`, and each atom they keep goes to it as the fields they have
+just read, before anything is built: no SV per atom, no residue bookkeeping,
+and the filters, the element guess and the charge spelling are the readers' own
+code rather than a second copy of it.  What is held is the file and the text it
+becomes.  Best of five, warm cache, gcc -O2, perl 5.44.0, 2026-10-14:
+
+                         convert()          gemmi 0.7.5 (Python)
+    2wy2, PDB to mmCIF   0.32 s,  74 MB     0.44 s, 332 MB
+    2wy2, mmCIF to PDB   0.27 s,  75 MB     0.72 s, 331 MB
+    4fqr, PDB to mmCIF   0.18 s,  37 MB     0.18 s, 118 MB
+    4fqr, mmCIF to PDB   0.20 s,  58 MB     0.28 s, 141 MB
+
+gemmi's figures are `gemmi.read_structure(f).make_mmcif_document().write_file(g)`
+and `.write_pdb(g)`, with Python and gemmi's import at 17 MB and 0.02 s before
+either; this module's include perl and the module at 10 MB and 0.01 s.  Of
+2wy2's 74 MB, 33 is the file and 32 the mmCIF it becomes.
+
+Three things are kept outside the reader's pass because they cannot be decided
+in it.  A PDB file has to list its models in order and an mmCIF file need not,
+so the PDB records are written into one string per model and joined at the
+end; the join gives each model's string back as it is copied, so a single-model
+file -- most of them -- is handed over as written and an ensemble costs one
+model over the whole.  An mmCIF file's _atom_site_anisotrop usually comes after
+_atom_site, and an ANISOU record goes after its atom, so the table is held as
+pointers into the file buffer, sorted, and merged in as the models are joined.
+And the header is converted in Perl, out of what `_parse_meta()` and
+`_parse_cif_meta()` make of it: the parse is told which records and categories
+those will read (`keep`), and keeps only them, because the rest of a large
+entry's header is tables as long as it has residues -- _pdbx_poly_seq_scheme,
+_pdbx_nonpoly_scheme, REMARK 465 -- and each row of one is a hash of a dozen
+SVs, where an atom costs the conversion none.  Measured on gemmi's mmCIF of
+4fqr with a _pdbx_poly_seq_scheme of its 11,406 residues in the archive's
+twelve columns put back on the end (gemmi does not write one): the conversion
+to PDB peaks at 82 MB and takes 0.26 s keeping every category, and at 55 MB and
+0.17 s keeping the ones the header is written from -- 2.4 KB a row, which is
+half as much again as the whole conversion.
+
+# What the residues cost, and why they are assembled in C
+
+The parse has been C since the start, and what it hands back is runs: one
+entry per run of consecutive records of one residue, with the residue's
+identity, its span of atoms, and the sums its centre and mean B-factor come
+from. Gathering those runs into residues, chains and models, typing each
+residue and rolling each chain up into its sequence and gaps was Perl --
+`_assemble()`, `_demote_free_residues()` and `_finish_chains()` -- and in a
+read with `features => 0` it was most of what was spent after the parse. A
+profile of 102 entries of PDBbind v2020 (every hundredth one), timing every
+sub of the module, put the parse at 0.78 s of a 1.74 s read, the header at
+0.15 s, and the assembly at about 0.7 s: some 9 microseconds a residue,
+building a hash of sixteen keys, calling `res_type()` and `res1()` across the
+XS boundary, and adding up sums into temporary keys that the next sub turned
+into means and deleted.
+
+`assemble()` in the XS does the same, by the same rules in the same order, and
+builds each residue hash once with its final values. Before it went in, its
+answer was compared with the Perl's on the same parse, structure by structure,
+by `Data::Dumper` with sorted keys: 202 files -- the 102 entries, every fixture
+in `t/data`, and 63 real mmCIF files -- each read eight ways (the defaults,
+`atoms => 0`, `model => 'all'` with and without atoms, `altloc => 'highest'`,
+`hetatm => 0`, no waters or hydrogens, and the full per-atom columns the
+low-level parse hands a direct caller). All 1,616 came out the same. Best of
+seven, `taskset` to one core, gcc -O2, perl 5.44.0, 2026-11-19, the old
+assembly swapped back in at run time for the comparison:
+
+                                          Perl assembly    XS assembly
+    102 entries, features => 0               1.93 s           1.53 s
+    2wy2, model => 'all', features => 0      0.67 s           0.55 s
+    2wy2, the same, peak                     596 MB           565 MB
+    4fqr, features => 0                      0.21 s           0.19 s
+    102 entries, the default read           10.74 s          10.51 s
+
+A fifth off a read for the residues and sequences, which is what
+`structure_sequences()` and a directory sweep with `features => 0` are; next to
+nothing off the default read, where the properties are three quarters of the
+time. It is less than the 30-35% that was guessed from the profile before the
+port, because building a residue hash costs most of what it costs in either
+language: the hashes are the answer. What C took out is the per-residue
+dispatch around them.
+
+Two smaller things went with it. The parse's own hash used to live until
+`structure_info()` returned -- through the properties, which are the peak of a
+default read -- while nothing read it after the assembly; it is emptied there
+now, and 4fqr's default read peaks at 209 MB rather than 221 MB.
+`structure_atoms()`, one copied hash an atom, is `atoms_flat()` in the XS: 4fqr's
+88,416 atoms went from 0.111 s to 0.088 s, the same output, and again most of
+what is left is allocating the copies.
+
+What was looked at and left in Perl: the header (a few dozen records a file,
+and the irregular part; see above), though its `_c()` helper is called 2,400
+times a file and costs 0.12 s of the 102-entry read in sub calls alone; and the
+Perl that runs after the properties -- `_finish_interface()`, `_partners()`,
+`_sequence_features()` -- which works per chain and comes to about 2% of a
+default read.
