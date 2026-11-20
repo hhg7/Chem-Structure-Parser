@@ -505,6 +505,14 @@ applied while writing, not something a run here will catch.
   SPARC and some ARM/BSD combinations fault on unaligned access, so never cast
   a `char *` into the file buffer to a wider pointer type and dereference it —
   the packed keys are built by shifting bytes for exactly this reason.
+- A test never compares a byte count on disk (`-s`, `stat`) with the length of
+  text that went through a text-mode handle. On Windows `:crlf` writes each
+  `\n` as `\r\n` and reads it back as one byte, so the two differ by one per
+  line. Read the file back through the same layers it was written with and
+  compare the text, or open both ends `:raw`. 0.040's `t/convert.t` compared
+  an `IO::File`'s output by size and failed on every Strawberry smoker (7544
+  bytes against 7452). `-s` as a non-empty check, or against the same file's
+  own earlier size, is fine.
 
 ### Back-compatible to perl 5.10.1
 
