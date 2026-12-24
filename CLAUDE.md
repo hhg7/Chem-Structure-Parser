@@ -340,10 +340,10 @@ code does what it does; another reader's cases pin it to what the format means.
 The two readers used here, and where they are on this machine:
 
 - **gemmi** (reads PDB and mmCIF in C++, is what the crystallography programs
-  use): gemmi 0.7.5 is importable from
-  `/home/con/.pyenv/versions/3.14.2/bin/python3`. The default `python3` cannot
-  import it, so point `STRUCTURE_INFO_PYTHON` at that interpreter to compare
-  against gemmi live; without it `t/oracle.t` compares against gemmi's frozen
+  use): gemmi 0.7.5 is in `~/.local/lib/python3.14`, so the default `python3`
+  (`/usr/bin/python3`) imports it and `t/oracle.t` compares against gemmi live;
+  set `STRUCTURE_INFO_PYTHON` to use another interpreter. Where the interpreter
+  in use cannot import gemmi, `t/oracle.t` compares against gemmi's frozen
   answer instead. Its `tests/` directory is thirty years of the format's bad
   behaviour collected by people who had to read it too; `t/data/pdb1gdr.ent`
   came from there.

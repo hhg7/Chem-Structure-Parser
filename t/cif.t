@@ -1249,6 +1249,44 @@ CIF
 		'a file with none of them has them as empty lists, as every list is');
 }
 
+# structure_info() has the parse build only the categories the header is read
+# out of.  Any other loop is counted, because {records} says how many rows every
+# category had, and that must not depend on which of them are built.
+{
+	my $text = "data_X\nloop_\n_pdbx_poly_seq_scheme.asym_id\n_pdbx_poly_seq_scheme.seq_id\nA 1\nA 2\nA 3\n"
+	         . "loop_\n_PDBX_Poly_Seq_Scheme.asym_id\nB\n"
+	         . "loop_\n_made_up.a\n"
+	         . "_other.one 1\n_other.two 2\n"
+	         . "loop_\n_audit_author.name\n'Muller, A.'\n'Smith, B.'\n"
+	         . "loop_\n$SITE_HEAD"
+	         . "ATOM 1 C CA . GLY A 1 1 ? 1.0 0.0 0.0 1.0 10.0 1 A 1\n";
+	my $i = structure_info_string($text, features => 0);
+	is_deeply($i->{records}, { _pdbx_poly_seq_scheme => 4, _made_up => 0, _other => 1, _audit_author => 2 },
+		'records counts the rows of a category nothing reads, over both of its loops');
+	my $keep = Chem::Structure::Parser::_xs_options({ model => 1, altloc => 'first' })->{keep_cif};
+	my $p = Chem::Structure::Parser::_parse_cif_string($text, { keep_cif => $keep });
+	is_deeply([ keys %{ $p->{cif_loops} } ], [ '_audit_author' ], 'and only the one that is read is built');
+	my $every = Chem::Structure::Parser::_parse_cif_string($text, {});
+	is(scalar @{ $every->{cif_loops}{_pdbx_poly_seq_scheme} }, 4,
+		'a caller of the parse who names no set gets them all');
+
+	# A category the reader asks for and the set does not have would come back
+	# empty, with nothing said.  So every one the Perl half names from
+	# _parse_cif_meta() down is looked for in the set.
+	my $pm = $INC{'Chem/Structure/Parser.pm'};
+	open my $fh, '<', $pm or die "Can't open '$pm' with mode '<': '$!'";
+	my (%named, $in);
+	while (my $l = <$fh>) {
+		last if $l =~ /^1;/;
+		$in = 1 if $l =~ /^sub _parse_cif_meta\b/;
+		next if !$in || $l =~ /^\s*#/;
+		$named{$1} = 1 while $l =~ /['"](_[a-z0-9_]+)['"]/g;
+	}
+	close $fh or die "Can't close '$pm': '$!'";
+	cmp_ok(scalar keys %named, '>', 30, 'the categories the header reader names were found');
+	is_deeply([ grep { !$keep->{$_} } sort keys %named ], [], 'and each of them is built');
+}
+
 # The text of a structure handed over as a string is its characters, not the
 # way perl happens to be storing them: a string perl has upgraded to UTF-8
 # reads as the same string not upgraded does.  An author's name with an

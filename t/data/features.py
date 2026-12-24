@@ -9,7 +9,7 @@
 #
 # Usage: python3 features.py FILE
 #
-# mdtraj 1.11.1, importable from /home/con/.pyenv/versions/3.14.2/bin/python3.
+# mdtraj 1.11.1, importable from /usr/bin/python3.
 #
 # Two things here are not a straight call into mdtraj, and both are marked at
 # the point they happen:

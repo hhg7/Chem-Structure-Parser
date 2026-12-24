@@ -12,7 +12,7 @@
 # Run it from t/data/ after adding or changing a structure here, and commit both
 # the script and what it wrote:
 #
-#     STRUCTURE_INFO_PYTHON=/home/con/.pyenv/versions/3.14.2/bin/python3 \
+#     STRUCTURE_INFO_PYTHON=/usr/bin/python3 \
 #         perl features.pl
 #
 # The dump itself is t/data/features.py -- one copy, run by this script and by

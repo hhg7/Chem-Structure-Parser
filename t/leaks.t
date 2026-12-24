@@ -80,6 +80,10 @@ no_leaks_ok {
 no_leaks_ok {
 	Chem::Structure::Parser::_parse_cif_file("$data/mini.cif", {});
 } '_parse_cif_file does not leak';
+no_leaks_ok {
+	Chem::Structure::Parser::_parse_cif_string("data_x\nloop_\n_a.b\n1\n2\nloop_\n_c.d\n3\n",
+		{ keep_cif => { _a => 1 } });
+} 'nor a category that is counted and not kept';
 
 no_leaks_ok {
 	Chem::Structure::Parser::_parse_cif_file("$data/quirks.cif", {});

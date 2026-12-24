@@ -1,6 +1,34 @@
 Revision history for Chem-Structure-Parser
 
 
+0.041 2026-12-24 CST (Claude Opus 5.6 helped)
+
+ - An mmCIF _atom_site written as plain tags rather than as a loop_, which is
+   how a table of one row may be written, is now in the model its
+   pdbx_PDB_model_num names.  It was in model 1 whatever the number said, so
+   model => 2 found no atoms in a file whose one atom is in model 2.  A null
+   number is model 0 there as it is in a loop, which is gemmi 0.7.5's answer
+   for each of them.
+ - structure_features() on a structure edited or built by hand, with an atom
+   that has no element key or an undefined one, gives that atom the 2.0 A
+   radius and no mass that the documentation says it gets.  They were never
+   set, so its mass and surface were left over from another atom: 2209.09 Da
+   for duplex.pdb with its phosphorus elements deleted, where 2125.02 is
+   right.  A structure as the readers return it always has the key and was
+   not affected.
+ - structure_base_pairs() no longer reports a pair one of whose hydrogen
+   bonds reaches an atom with a coordinate of nan; the bond's length came
+   back as NaN.
+ - Reading an mmCIF file takes less memory: a header category that nothing in
+   the module reads, such as _pdbx_poly_seq_scheme with its row for every
+   residue, is counted for {records} and no longer built.  4fqr with
+   features => 0 peaks at 165 MB rather than 185 MB, and with atoms => 0 at
+   81 MB rather than 101 MB, each about a tenth faster.  What is returned is
+   unchanged.
+ - The default read is about 15% faster on 4fqr, 1.35 s to 1.15 s, from the
+   solvent-accessible surface and the interface.  Every surface is the same
+   number to the last bit.
+
 0.0401 2026-11-20 CST (Claude Opus 5.5 helped)
 
  - Fix for Windows, in a test: the module was right.  t/convert.t wrote

@@ -2628,9 +2628,10 @@ static short int cif_aniso_field(const char *CSP_RESTRICT item, STRLEN n){
 	return -1;
 }
 
-/*whether convert() reads a category of the header, by its lowercased name: the
-keep set it passes, or every category when there is none.  No category it reads
-is anywhere near 64 characters long.*/
+/*whether the Perl half reads a category of the header, by its lowercased name:
+the keep set convert() or structure_info() passes, or every category when there
+is none, as there is not for a direct caller of the parse.  No category either
+reads is anywhere near 64 characters long.*/
 static bool cif_kept(pTHX_ HV *CSP_RESTRICT keep, const char *CSP_RESTRICT cat, STRLEN n){
 	char lc[64];
 	if (!keep) return TRUE;
@@ -3079,10 +3080,24 @@ static AV *cif_loop_av(pTHX_ HV *CSP_RESTRICT loops, const char *CSP_RESTRICT ca
 	return av;
 }
 
+//how many rows a category that is not kept has had so far, across however many
+//loops the file wrote it as; borrowed from counts, and 0 for a new category
+static SV *cif_loop_count(pTHX_ HV *CSP_RESTRICT counts, const char *CSP_RESTRICT cat, STRLEN catn) {
+	SV *key = cif_key(aTHX_ cat, catn);
+	HE *he = hv_fetch_ent(counts, key, 1, 0);
+	SV *n;
+	SvREFCNT_dec(key);
+	if (!he) croak("Chem::Structure::Parser: cannot count an mmCIF category");
+	n = HeVAL(he);
+	if (!SvOK(n)) sv_setuv(n, 0);
+	return n;
+}
+
 /*parse_cif_buf() -- the whole file, once through, into the same hash
 parse_buf() fills.  The atom table goes to cif_atom_row(); everything else is
 kept as it was written, single tags in `cif' and loops in `cif_loops', for Perl
-to make sense of.  Nothing here decides what a category means: that is the same
+to make sense of -- or, for a loop outside the caller's keep set, counted in
+`cif_counts'.  Nothing here decides what a category means: that is the same
 division of labour the PDB reader keeps, where C reads the coordinates and Perl
 reads the header.*/
 static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP_RESTRICT opts,
@@ -3090,6 +3105,7 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 {
 	//allocated once the options have been read, as in parse_buf()
 	HV *out, *meta, *cif, *loops;
+	HV *counts;//rows per loop category that was not kept; see keep_loop below
 	AV *col[NCOL], *res_sum[NRSUM];
 	cif_state st;
 	cif_lex lx;
@@ -3105,7 +3121,8 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 	//an _atom_site table written as plain tags rather than as a loop_
 	STRLEN svn_[A_NFIELD];
 	/*convert(): an _atom_site_anisotrop row, from a loop and from plain tags, in
-	cif_aniso_item[] order; and the categories of the header it reads*/
+	cif_aniso_item[] order; and, for it and for structure_info(), the
+	categories of the header the Perl reads*/
 	const char *av_[CIF_NANISO], *sav_[CIF_NANISO];
 	STRLEN avn_[CIF_NANISO], savn_[CIF_NANISO];
 	HV *keep_cat;
@@ -3125,9 +3142,10 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 	keep_meta     = opt_bool(aTHX_ opts, "meta", 1);
 	st.want_chain = opt_chains(aTHX_ opts);
 	st.cv = cv;
-	keep_cat      = cv ? opt_plain_hv(aTHX_ opts, "keep") : NULL;
+	keep_cat      = opt_plain_hv(aTHX_ opts, cv ? "keep" : "keep_cif");
 
 	out = newHV(); meta = newHV(); cif = newHV(); loops = newHV();
+	counts = newHV();
 	for (i = 0; i < NCOL; i++) col[i] = newAV();
 	for (i = 0; i < NRSUM; i++) res_sum[i] = newAV();
 	for (i = 0; i < A_NFIELD; i++) { sv_[i] = NULL; svn_[i] = 0; }
@@ -3186,6 +3204,7 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 			bool is_atom = 0, is_aniso = 0, keep_loop = 0;
 			STRLEN catn = 0;
 			AV *rows = NULL;
+			SV *n_rows = NULL;//in counts, for a category that is counted and not kept
 			/*the kept loop's column names, lowercased and made shared-key SVs once
 			for the loop rather than once for every cell: a row's hash is keyed by
 			them, so hv_store_ent() takes each one's hash off the SV instead of
@@ -3227,9 +3246,17 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 	_pdbx_poly_seq_scheme, _pdbx_nonpoly_scheme -- and each row is a hash of
 	a dozen SVs, built to be thrown away, where an atom costs a conversion
 	none.  An 11,406-row _pdbx_poly_seq_scheme on 4fqr took its conversion
-	from 55 MB to 82 MB; notes.txt has the measurement.*/
-			keep_loop = keep_meta && !is_atom && (!is_aniso || st.keep_anisou)
-			         && cif_kept(aTHX_ keep_cat, cat, catn);
+	from 55 MB to 82 MB; notes.txt has the measurement.
+
+	structure_info() reads more of them and leaves out the same long ones, but
+	it does report how many rows every category had, as {records}.  So a table
+	it does not read is counted here, under its name in cif_counts, and not
+	built: 20 MB off the peak of a features => 0 read of 4fqr.*/
+			keep_loop = keep_meta && !is_atom && (!is_aniso || st.keep_anisou);
+			if (keep_loop && !cif_kept(aTHX_ keep_cat, cat, catn)) {
+				keep_loop = FALSE;
+				if (!cv) n_rows = cif_loop_count(aTHX_ counts, cat, catn);
+			}
 			if (keep_loop) {
 				rows = cif_loop_av(aTHX_ loops, cat, catn);
 				Newx(col_key, ntags, SV *);
@@ -3307,6 +3334,7 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 					if (cv) cv_aniso_add(aTHX_ cv, av_, avn_);
 				}
 				if (row) av_push(rows, newRV_noinc((SV *)row));
+				if (n_rows) sv_setuv(n_rows, SvUV(n_rows) + 1);
 			}
 			if (col_key) {
 				for (i = 0; i < ntags; i++) SvREFCNT_dec(col_key[i]);
@@ -3325,6 +3353,9 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 			if (tk.kind != CT_VALUE) { lx.p = save; continue; }   //a tag with no value
 			if (catn == 10 && cif_iskw(tag, catn, "_atom_site", 10)) {
 				short int f = cif_atom_field(item, itemn);
+				//asked before cif_null(), as the loop asks it of its tags: a column
+				//that is there and null is model 0, and one that is absent model 1
+				if (f == A_MODEL) st.model_col = TRUE;
 				if (f >= 0 && !cif_null(&tk)) { sv_[f] = tk.s; svn_[f] = tk.n; have_single = 1; }
 				continue;
 			}
@@ -3342,7 +3373,9 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 				}
 				continue;
 			}
-			if (keep_meta && cif_kept(aTHX_ keep_cat, tag, catn))
+			//structure_info() keeps every plain tag: it is one SV, and {records}
+			//has the category from it
+			if (keep_meta && (!cv || cif_kept(aTHX_ keep_cat, tag, catn)))
 				cif_store_lc(aTHX_ cif, tag, tagn, cif_sv(aTHX_ &tk));
 			continue;
 		}
@@ -3411,6 +3444,7 @@ static HV *parse_cif_buf(pTHX_ const char *CSP_RESTRICT buf, STRLEN len, HV *CSP
 	(void)hv_stores(out, "meta",          newRV_noinc((SV *)meta));
 	(void)hv_stores(out, "cif",           newRV_noinc((SV *)cif));
 	(void)hv_stores(out, "cif_loops",     newRV_noinc((SV *)loops));
+	(void)hv_stores(out, "cif_counts",    newRV_noinc((SV *)counts));
 	(void)hv_stores(out, "data_block",    block ? block : newSV(0));
 	(void)hv_stores(out, "model_numbers", newRV_noinc((SV *)st.model_nums));
 	(void)hv_stores(out, "n_atoms",       newSVuv(st.n_atom));
@@ -5107,6 +5141,10 @@ static void set_add_residue(pTHX_ structset *CSP_RESTRICT s, HV *r, NV probe,
 				apolar = 1;
 			}
 		} else {
+			//no element field at all, which is no more of an element than a
+			//field that spells none: the same radius and the same no mass
+			ep.vdw = CSP_VDW_DEFAULT;
+			ep.mass = 0.0;
 			s->n_no_element++;
 		}
 		s->x[s->n_atom] = SvNV(xs);
@@ -5618,10 +5656,23 @@ atom's area is 4*pi*r^2 times the accessible fraction.
 Three departures from a literal transcription of mdtraj's kernel, none of
 which changes an answer:
 
-The neighbour search is the grid above rather than a scan of every other atom.
+The neighbour search is the grid above rather than a scan of every other atom,
+over a copy of the positions and radii in the grid's own order: a cell's atoms
+are then read one after another, where idx[] scatters them over four arrays.
 
 The points are tried a bin at a time, and a bin that one neighbour covers whole
-is not tried at all; see sasa_bins_build().
+is not tried at all; see sasa_bins_build().  The points of any other bin are
+tried against the neighbours that can reach it and no others.  Neighbour k
+covers the cap of half-angle theta about its direction v, and a bin's points
+are within rho of its centre, so k covers none of them when the centre is
+theta + rho or more from v.  A point no neighbour covers is the dear one -- it
+is tried against every neighbour in the list -- and this is what shortens that
+list.  The angle is compared as d cos(theta + rho) against the centre's dot
+product with the vector to k, with rho the widest bin's for every bin, so that
+it is one number a neighbour: worked out for each bin's own rho it took longer
+than it saved, 0.54 s for 4fqr's surface against 0.49 s with no such test and
+0.44 s this way.  SASA_BIN_MARGIN is in rho, so the test can only keep a
+neighbour too many, and acc is unchanged.
 
 The distance test is squared -- d2 < (ri+rj)^2 rather than sqrt(d2) < ri+rj --
 which saves a square root per pair.  The two differ only for a pair whose
@@ -5668,11 +5719,19 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 	neighbour count runs to the low tens, without a single reallocation.*/
 	NV *CSP_RESTRICT nx = NULL, *CSP_RESTRICT ny = NULL, *CSP_RESTRICT nz = NULL;
 	NV *CSP_RESTRICT nr2 = NULL, *CSP_RESTRICT nd2 = NULL;
+	NV *CSP_RESTRICT reach = NULL;//per neighbour: d cos(theta + rho), as above
+	//the neighbours that reach the bin being tried, in the order of nx[]
+	NV *CSP_RESTRICT bnx = NULL, *CSP_RESTRICT bny = NULL, *CSP_RESTRICT bnz = NULL;
+	NV *CSP_RESTRICT bnr2 = NULL;
+	NV *CSP_RESTRICT cell_at = NULL;//x, y, z and radius of each atom, in g.idx order
 	const NV *CSP_RESTRICT pts = bins->pts;
 	const UV nbin = bins->nbin;
 	UV nbr_cap = 64;
 	cell_grid g;
 	NV rmax = 0.0, constant;
+	NV cos_w = 1.0, sin_w = 0.0;//of the widest bin's radius
+	for (UV b = 0; b < nbin; b++)
+		if (bins->cos_r[b] < cos_w) { cos_w = bins->cos_r[b]; sin_w = bins->sin_r[b]; }
 	for (UV i = 0; i < n; i++) if (rad[i] > rmax) rmax = rad[i];
 	grid_build(aTHX_ &g, x, y, z, n, 2.0 * rmax);
 	Newx(nx, nbr_cap, NV);
@@ -5680,6 +5739,17 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 	Newx(nz, nbr_cap, NV);
 	Newx(nr2, nbr_cap, NV);
 	Newx(nd2, nbr_cap, NV);
+	Newx(reach, nbr_cap, NV);
+	Newx(bnx, nbr_cap, NV);
+	Newx(bny, nbr_cap, NV);
+	Newx(bnz, nbr_cap, NV);
+	Newx(bnr2, nbr_cap, NV);
+	Newx(cell_at, 4 * n, NV);
+	for (UV p = 0; p < n; p++) {
+		const UV a = g.idx[p];
+		cell_at[4 * p] = x[a]; cell_at[4 * p + 1] = y[a]; cell_at[4 * p + 2] = z[a];
+		cell_at[4 * p + 3] = rad[a];
+	}
 	constant = 4.0 * CSP_PI / (NV)npts;
 
 	for (UV i = 0; i < n; i++) {
@@ -5700,13 +5770,13 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 			UV c = (bx * g.ny + by) * g.nz + bz;
 			UV p;
 			for (p = g.start[c]; p < g.start[c + 1]; p++) {
-				UV a = g.idx[p];
-				NV dx, dy, dz, sum, d2;
-				if (a == i) continue;
-				dx = x[a] - xi; dy = y[a] - yi; dz = z[a] - zi;
-				sum = ri + rad[a];
-				d2 = dx * dx + dy * dy + dz * dz;
+				const NV *CSP_RESTRICT at = cell_at + 4 * p;
+				const NV dx = at[0] - xi, dy = at[1] - yi, dz = at[2] - zi;
+				const NV sum = ri + at[3], d2 = dx * dx + dy * dy + dz * dz;
+				UV a;
 				if (!(d2 < sum * sum)) continue;//not >=: a NaN distance is no neighbour
+				a = g.idx[p];
+				if (a == i) continue;
 				if (n_nbr == nbr_cap) {
 					nbr_cap *= 2;
 					Renew(nx, nbr_cap, NV);
@@ -5714,9 +5784,14 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 					Renew(nz, nbr_cap, NV);
 					Renew(nr2, nbr_cap, NV);
 					Renew(nd2, nbr_cap, NV);
+					Renew(reach, nbr_cap, NV);
+					Renew(bnx, nbr_cap, NV);
+					Renew(bny, nbr_cap, NV);
+					Renew(bnz, nbr_cap, NV);
+					Renew(bnr2, nbr_cap, NV);
 				}
-				nx[n_nbr] = x[a]; ny[n_nbr] = y[a]; nz[n_nbr] = z[a];
-				nr2[n_nbr] = rad[a] * rad[a];
+				nx[n_nbr] = at[0]; ny[n_nbr] = at[1]; nz[n_nbr] = at[2];
+				nr2[n_nbr] = at[3] * at[3];
 				//kept for the sort below, and already worked out for the test above
 				nd2[n_nbr] = d2;
 				n_nbr++;
@@ -5756,6 +5831,7 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 			const UV kmax = n_nbr < SASA_BIN_TRY ? n_nbr : SASA_BIN_TRY;
 			NV ncos[SASA_BIN_TRY], nsin[SASA_BIN_TRY], ndist[SASA_BIN_TRY];
 			UV b, k, k_cov = 0;
+			bool have_reach = FALSE;//reach[] is worked out for this atom's neighbours
 			for (k = 0; k < kmax; k++) {
 				const NV d = nv_sqrt(nd2[k]);
 				NV c;
@@ -5784,9 +5860,34 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 					//within theta - rho: cos(theta - rho), scaled by d
 					if (dot > ndist[k] * (ncos[k] * cr + nsin[k] * sr)) { whole = TRUE; k_cov = k; }
 				}
-				if (!whole)
+				if (whole) continue;
+				//only an atom with a bin to try needs reach[]: a buried one has none
+				if (!have_reach) {
+					for (k = 0; k < n_nbr; k++) {
+						const NV d = nv_sqrt(nd2[k]);
+						//a neighbour on top of this atom has no direction: it is
+						//kept for every bin
+						NV c = d > 0.0 ? (ri * ri + nd2[k] - nr2[k]) / (2.0 * ri * d) : -1.0;
+						if (c > 1.0) c = 1.0;
+						/*theta + rho past pi is a cap that reaches every bin, and
+						-2d is below any dot product with a vector d long*/
+						reach[k] = c > -cos_w ? d * (c * cos_w - nv_sqrt(1.0 - c * c) * sin_w)
+						                      : -2.0 * d;
+					}
+					have_reach = TRUE;
+				}
+				{
+					UV m = 0, first_try = 0;//the nearest: this bin's list is its own
+					/*every neighbour is written and only one that reaches moves m
+					on, so there is no branch to mispredict; m never passes k*/
+					for (k = 0; k < n_nbr; k++) {
+						const NV dot = bx * (nx[k] - xi) + by * (ny[k] - yi) + bz * (nz[k] - zi);
+						bnx[m] = nx[k]; bny[m] = ny[k]; bnz[m] = nz[k]; bnr2[m] = nr2[k];
+						m += (dot >= reach[k]) ? 1 : 0;
+					}
 					acc += sasa_open(pts, bins->first[b], bins->first[b + 1], xi, yi, zi, ri,
-					                 nx, ny, nz, nr2, n_nbr, &k_closest);
+					                 bnx, bny, bnz, bnr2, m, &first_try);
+				}
 			}
 		} else {
 			acc = sasa_open(pts, 0, npts, xi, yi, zi, ri, nx, ny, nz, nr2, n_nbr, &k_closest);
@@ -5794,6 +5895,8 @@ static void sasa_kernel(pTHX_ const NV *CSP_RESTRICT x, const NV *CSP_RESTRICT y
 		area[i] = (NV)acc * constant * ri * ri;
 	}
 	Safefree(nx); Safefree(ny); Safefree(nz); Safefree(nr2); Safefree(nd2);
+	Safefree(reach); Safefree(bnx); Safefree(bny); Safefree(bnz); Safefree(bnr2);
+	Safefree(cell_at);
 	//handed to the caller who asked to keep it, and freed otherwise
 	if (keep) *keep = g;
 	else grid_free(aTHX_ &g);
@@ -6454,7 +6557,7 @@ static AV *base_pairs(pTHX_ structset *CSP_RESTRICT s, NV hb, NV stagger, bool s
 					}
 					dx = bx2 - ax; dy = by2 - ay; dz = bz2 - az;
 					bond[k] = nv_sqrt(dx * dx + dy * dy + dz * dz);
-					if (bond[k] > hb) { whole = 0; break; }
+					if (!(bond[k] <= hb)) { whole = 0; break; }//not >: a NaN length is no bond
 				}
 				if (!whole) continue;
 				sag_i = nv_fabs(vx * bases[i].nx + vy * bases[i].ny + vz * bases[i].nz);
@@ -9355,17 +9458,28 @@ static HV *iface_compute(pTHX_ structset *CSP_RESTRICT s, AV *sides[2], UV npts,
 		}
 		for (k = 0; k < n_sub; k++) {
 			const UV a = w.map[k];
-			UV m = grid_within(aTHX_ g, s->x, s->y, s->z, s->x[a], s->y[a], s->z[a],
-			                   2.0 * rmax, &w.buf, &buf_cap), q;
-			for (q = 0; q < m; q++) {
-				const UV j = w.buf[q];
-				NV dx, dy, dz, sum;
-				if (j == a) continue;
-				dx = s->x[j] - s->x[a]; dy = s->y[j] - s->y[a]; dz = s->z[j] - s->z[a];
-				sum = s->rad[a] + s->rad[j];
-				if (!(dx * dx + dy * dy + dz * dz < sum * sum)) continue;//a NaN is no neighbour
-				if (w.side_at[j] == 0) w.ex[k] = 1;
-				else if (w.side_at[j] != w.side_at[a]) w.other[k] = 1;
+			const NV xa = s->x[a], ya = s->y[a], za = s->z[a], ra = s->rad[a];
+			const unsigned char side = w.side_at[a];
+			const UV ci = grid_axis(xa - g->x0, g->cell, g->nx);
+			const UV cj = grid_axis(ya - g->y0, g->cell, g->ny);
+			const UV ck = grid_axis(za - g->z0, g->cell, g->nz);
+			const UV z0 = ck ? ck - 1 : 0, z1 = (ck + 1 < g->nz) ? ck + 1 : g->nz - 1;
+			for (UV bx = ci ? ci - 1 : 0; bx <= (ci + 1 < g->nx ? ci + 1 : g->nx - 1); bx++)
+			for (UV by = cj ? cj - 1 : 0; by <= (cj + 1 < g->ny ? cj + 1 : g->ny - 1); by++) {
+				//the cells of one column are consecutive, so three are one run
+				const UV col = (bx * g->ny + by) * g->nz;
+				for (UV p = g->start[col + z0]; p < g->start[col + z1 + 1]; p++) {
+					const UV j = g->idx[p];
+					NV dx, dy, dz, sum;
+					//most neighbours are on a's own side and settle nothing, a
+					//itself among them: asked before any arithmetic
+					if (w.side_at[j] == side) continue;
+					dx = s->x[j] - xa; dy = s->y[j] - ya; dz = s->z[j] - za;
+					sum = ra + s->rad[j];
+					if (!(dx * dx + dy * dy + dz * dz < sum * sum)) continue;//a NaN is no neighbour
+					if (w.side_at[j] == 0) w.ex[k] = 1;
+					else w.other[k] = 1;
+				}
 			}
 		}
 		grid_free(aTHX_ &w.g_all);

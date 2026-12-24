@@ -3,7 +3,7 @@
 require 5.010001;
 use strict;
 package Chem::Structure::Parser;
-our $VERSION = '0.0401';
+our $VERSION = '0.041';
 require XSLoader;
 use warnings FATAL => 'all';
 # No `use autodie': it would ask every installer for a prerequisite in order to
@@ -2377,6 +2377,22 @@ sub _model_and_chains {
 	return;
 }
 
+# The mmCIF categories _parse_cif_meta() and what it calls read, in lower case,
+# which is how the parse looks them up.  A loop of any other category is counted
+# for $info->{records} and not built: _pdbx_poly_seq_scheme has a row for every
+# residue, and was 20 MB of 4fqr's read that nothing looked at.  A category read
+# there and missing here comes back empty, so t/cif.t holds the two together.
+my %READ_KEEP = map { ($_ => 1) } qw(
+	_audit_author _cell _chem_comp _citation _citation_author _diffrn _em_3d_reconstruction
+	_entity _entity_poly _entity_poly_seq _entity_src_gen _entity_src_nat _entry _exptl
+	_exptl_crystal_grow _pdbx_audit_revision_history _pdbx_database_status
+	_pdbx_entity_src_syn _pdbx_nmr_ensemble _pdbx_nonpoly_scheme _pdbx_refine
+	_pdbx_struct_mod_residue _refine _reflns _struct _struct_conf _struct_conn
+	_struct_keywords _struct_mon_prot_cis _struct_ref _struct_ref_seq _struct_ref_seq_dif
+	_struct_sheet _struct_sheet_order _struct_sheet_range _struct_site _struct_site_gen
+	_symmetry
+);
+
 # the options the XS parser understands, which are the ones that let it throw
 # a line away before it has built a single SV for it
 sub _xs_options {
@@ -2396,6 +2412,7 @@ sub _xs_options {
 		hetatm    => $o->{hetatm},
 		meta      => $o->{meta},
 		anisou    => $o->{anisou},
+		keep_cif  => \%READ_KEEP,   # only the mmCIF parse asks for it
 		(defined $o->{chains} ? (chains => { map { $_ => 1 } @{ $o->{chains} } }) : ()),
 	};
 }
@@ -3331,7 +3348,8 @@ sub _parse_cif_meta {
 
 	# what the file actually contained, by category, which is the mmCIF answer
 	# to the question $info->{records} answers for a PDB file
-	my %rec = map { $_ => scalar @{ $loops->{$_} } } keys %$loops;
+	my %rec = ((map { $_ => scalar @{ $loops->{$_} } } keys %$loops),
+	           %{ $p->{cif_counts} || {} });
 	for my $tag (keys %$cif) {
 		my ($cat) = $tag =~ /\A([^.]+)/;
 		$rec{$cat} ||= 1;

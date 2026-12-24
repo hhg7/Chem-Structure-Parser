@@ -32,7 +32,7 @@
 #     and gemmi in features.py and checked against both.
 #
 # Set STRUCTURE_INFO_PYTHON to a python that can import mdtraj and numpy to run
-# the live half as well; /home/con/.pyenv/versions/3.14.2/bin/python3 is one.
+# the live half as well; /usr/bin/python3 is one.
 require 5.010001;
 use strict;
 use warnings FATAL => 'all';
@@ -41,7 +41,7 @@ use Test::Exception;
 use File::Basename 'dirname';
 use File::Spec;
 use Chem::Structure::Parser qw(
-	structure_info structure_features structure_sasa structure_pi_stacking
+	structure_info structure_info_string structure_features structure_sasa structure_pi_stacking
 	structure_disulfides structure_base_pairs structure_dssp
 );
 
@@ -1107,6 +1107,30 @@ for my $c (@gcfrac) {
 	is($notes->(), 10, '... and asking again puts the five pairs back');
 	structure_base_pairs($again, base_pair_stagger => 0, store => 0);
 	is($notes->(), 10, 'store => 0 answers without touching the residues');
+}
+
+# A coordinate that reads as nan is no distance from anything, so a base pair
+# one of whose hydrogen bonds reaches for it is not a pair.  The test was
+# `longer than the cutoff', which a NaN never is: until 0.041 duplex.pdb with
+# the N2 of one guanine at nan kept all four pairs, one with a bond NaN long.
+{
+	my $f = File::Spec->catfile($dir, 'duplex.pdb');
+	open my $fh, '<', $f or die "Can't open '$f' with mode '<': '$!'";
+	my @line = <$fh>;
+	close $fh or die "Can't close '$f': '$!'";
+	my $n = 0;
+	for my $l (@line) {
+		next unless $l =~ /^(?:ATOM  |HETATM)/ && substr($l, 21, 5) eq 'B  22'
+		         && substr($l, 12, 4) eq ' N2 ';
+		substr($l, 30, 8) = '     nan';
+		$n++;
+	}
+	is($n, 1, 'duplex.pdb has the one N2 at B 22');
+	is(scalar @{ structure_base_pairs(structure_info($f)) }, 4, 'and four pairs as it stands');
+	my $bp = structure_base_pairs(structure_info_string(join '', @line));
+	is(scalar @$bp, 3, 'and three with that N2 at nan');
+	is(scalar(grep { $_->{chain1} . $_->{residue1} eq 'B22' || $_->{chain2} . $_->{residue2} eq 'B22' } @$bp),
+		0, '... none of them its guanine');
 }
 
 # ---- the live half -------------------------------------------------------

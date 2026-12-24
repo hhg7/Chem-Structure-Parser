@@ -509,6 +509,36 @@ for my $pair ([ 'stack.pdb', 'stack.cif' ], [ 'bases.pdb', 'bases.cif' ],
 	ok(!exists $f->{hydropathy}, 'and it has no sequence to be hydropathic');
 }
 
+# An atom hash with no element at all, which no file gives -- the readers store
+# a string always -- and a structure edited or put together by hand can.  It is
+# an atom whose element is not known, exactly as one whose field is empty is.
+# Until 0.041 its radius and mass were never set, and were whatever the atom
+# before it had left on the C stack: with the eight phosphorus atoms of
+# duplex.pdb stripped of theirs, 2209.09 Da where an empty field gave 2125.02.
+{
+	my %got;
+	for my $how (qw(empty undef missing)) {
+		my $i = structure_info("$data/duplex.pdb", features => 0);
+		my $n = 0;
+		for my $c (values %{ $i->{chains} }) {
+			for my $r (values %{ $c->{residues} }) {
+				my $p = $r->{atoms}{P} or next;
+				if    ($how eq 'empty') { $p->{element} = '' }
+				elsif ($how eq 'undef') { $p->{element} = undef }
+				else                    { delete $p->{element} }
+				$n++;
+			}
+		}
+		is($n, 8, "duplex.pdb has eight phosphorus atoms to make $how of");
+		$got{$how} = structure_features($i);
+		is($got{$how}{n_no_element}, 8, "an element that is $how is counted as none");
+	}
+	for my $how (qw(undef missing)) {
+		is($got{$how}{mass}, $got{empty}{mass}, "an element that is $how weighs what an empty one does");
+		is($got{$how}{sasa}{total}, $got{empty}{sasa}{total}, '... and has its radius');
+	}
+}
+
 # an element the table does not know is counted rather than passed over in
 # silence: it gets mdtraj's 2.0 A default radius and no mass
 {

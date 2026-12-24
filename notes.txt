@@ -430,3 +430,32 @@ times a file and costs 0.12 s of the 102-entry read in sub calls alone; and the
 Perl that runs after the properties -- `_finish_interface()`, `_partners()`,
 `_sequence_features()` -- which works per chain and comes to about 2% of a
 default read.
+
+## The surface's neighbour lists, and the header nobody reads (0.041)
+
+Measured on 4fqr's mmCIF file from the RCSB, 90,792 atoms, best of seven, gcc
+-O2, perl 5.44.0, 2026-12-24:
+
+                                  0.0401             0.041
+    default read              1.35 s, 219 MB     1.15 s, 222 MB
+    features => 0             0.22 s, 185 MB     0.21 s, 165 MB
+    atoms => 0                0.15 s, 101 MB     0.13 s,  81 MB
+
+- `sasa_kernel()` tries a bin's points against only the neighbours whose caps
+  reach the bin, and finds neighbours over a copy of the positions in grid
+  order. The surface step went from 0.49 s to 0.44 s for the first and to 0.43 s
+  with the second. Working the reach out for each bin's own radius, rather than
+  the widest bin's, made it slower than no test at all: 0.54 s.
+- `iface_compute()` marks the atoms with a neighbour outside their own partner
+  in the grid walk itself, rather than listing every neighbour first: about
+  0.08 s of the default read.
+- A loop category outside `%READ_KEEP` is counted and not built. That is the
+  20 MB: 11,424 of 4fqr's rows are `_pdbx_poly_seq_scheme`.
+
+The surfaces were compared with 0.0401's at `%.17g`: every atom and chain of the
+fixtures, 157d and 4fqr at four settings of `probe` and `points`, and 60 random
+clouds of atoms, some of them coincident, at eight. All are identical.
+
+Tried and dropped: a cheaper whitespace test and an earlier way out of the
+keyword tests in `cif_next()`, and leaving `nuc_torsions()` early for a residue
+with no sugar atoms. Neither moved a read by more than the noise.

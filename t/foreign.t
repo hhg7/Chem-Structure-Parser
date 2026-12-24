@@ -468,7 +468,7 @@ CIF
 # --- an _atom_site row with no model number ----------
 #
 # pdbx_PDB_model_num written as '.' or '?' on some rows.  gemmi 0.7.5
-# (read_structure(), asked from /home/con/.pyenv/versions/3.14.2/bin/python3)
+# (read_structure(), asked from /usr/bin/python3)
 # files those rows under model 0, a model of their own, after models 1 and 2;
 # it files a file whose every row is null as model 0 alone, a file with no such
 # column as model 1, and refuses one whose number is not a number, 'not an
@@ -540,6 +540,36 @@ CIF
 		'a model number that is not a number is model 0 too');
 	is_deeply($serials->(structure_info_string($junk, model => 2)), [ 3, 5 ],
 		'and not the model of the row before it');
+}
+
+# --- the model number of an _atom_site written as plain tags ----------
+#
+# A table of one row may be written without a loop_, and gemmi 0.7.5
+# (cif.read_string() and make_structure_from_block(), asked from
+# /usr/bin/python3) gives such a row the model a loop would: 2 for a 2, 0 for a
+# '?', and 1 where there is no pdbx_PDB_model_num at all.  Until 0.041 the tag
+# was read and not used, so the row was in model 1 whatever it said and
+# model => 2 found nothing.
+{
+	my @tag = qw(group_PDB id type_symbol label_atom_id label_alt_id label_comp_id
+		label_asym_id label_entity_id label_seq_id pdbx_PDB_ins_code Cartn_x Cartn_y Cartn_z
+		occupancy B_iso_or_equiv pdbx_formal_charge auth_seq_id auth_asym_id
+		pdbx_PDB_model_num);
+	my @row = qw(HETATM 1 ZN ZN . ZN A 1 . ? 1.0 2.0 3.0 1.0 10.0 ? 5 A);
+	for my $case ([ '2', 2 ], [ '?', 0 ], [ '.', 0 ], [ undef, 1 ]) {
+		my ($written, $model) = @$case;
+		my @v = (@row, defined $written ? $written : ());
+		my $plain = "data_x\n" . join('', map { "_atom_site.$tag[$_] $v[$_]\n" } 0 .. $#v);
+		my $loop  = "data_x\nloop_\n" . join('', map { "_atom_site.$tag[$_]\n" } 0 .. $#v) . "@v\n";
+		my $say = defined $written ? "a model number of '$written'" : 'no model number';
+		my $i = structure_info_string($plain, model => 'all');
+		is_deeply([ keys %{ $i->{models} } ], [ $model ],
+			"$say in plain tags is model $model, as gemmi has it");
+		is(structure_info_string($plain, model => $model)->{stats}{n_atoms}, 1,
+			"... and model => $model finds the atom");
+		is_deeply($i->{models}, structure_info_string($loop, model => 'all')->{models},
+			'... in the structure the same row in a loop_ gives');
+	}
 }
 
 # --- what a chain of one residue is ------------------

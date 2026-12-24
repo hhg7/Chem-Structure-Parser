@@ -13,7 +13,7 @@
 # residue modelled in two chemical states at once is one residue to this module
 # and two to gemmi -- see the head of t/oracle.t.
 #
-# gemmi 0.7.5, importable from /home/con/.pyenv/versions/3.14.2/bin/python3.
+# gemmi 0.7.5, importable from /usr/bin/python3.
 import sys
 import gemmi
 
