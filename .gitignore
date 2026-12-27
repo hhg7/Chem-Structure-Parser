@@ -36,3 +36,6 @@ cover_db/
 *.gcov
 *.gcda
 *.gcno
+
+# Kimi's code review: parser.kimi3.1pro.check.py and the reports it writes
+parser.kimi*
