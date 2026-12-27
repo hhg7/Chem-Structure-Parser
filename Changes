@@ -28,6 +28,23 @@ Revision history for Chem-Structure-Parser
  - The default read is about 15% faster on 4fqr, 1.35 s to 1.15 s, from the
    solvent-accessible surface and the interface.  Every surface is the same
    number to the last bit.
+ - A charge field holding a sign and no digit is no charge, from either format.
+   It was returned as a charge of '+' or '-', and convert() wrote it into an
+   mmCIF file, which gemmi then refused to read.  Any other mmCIF
+   pdbx_formal_charge that is not a charge, such as X or DR, now reads as the
+   empty string too, as it does from a PDB file.
+ - A PDB charge of one digit and no sign, '1', reads as '1+', which is what
+   gemmi makes of it and what the mmCIF file convert() writes already read as.
+ - A residue whose atoms are written in two places, with another residue
+   between them, is typed by all of its atoms.  An ADE, CYT, GUA, THY or URI
+   with its phosphate in one place and its base in the other was a ligand and
+   not a nucleotide, and an unknown residue could be called an ion with two
+   atoms in it.
+ - The id taken from the name of a file with no HEADER drops a .pdb1 suffix, as
+   it does .pdb: 1abc.pdb1 is 1ABC, where it was 1ABC.PDB1.
+ - The documentation gave the 1.4 A radius of a water molecule as its diameter,
+   and the wrong reason for the base pairs with a modified base that
+   structure_base_pairs() does not find.
 
 0.0401 2026-11-20 CST (Claude Opus 5.5 helped)
 

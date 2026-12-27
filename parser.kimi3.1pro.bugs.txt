@@ -1,0 +1,256 @@
+Defects in Chem::Structure::Parser, as judged by moonshotai/kimi-k3.1-pro
+/home/con/Scripts/pdb.info at commit 5b3f457 with 0 of the two files uncommitted, read 2026-12-27 05:48
+5 request(s) at high effort: 442782 tokens in, 119875 out
+This script, not the model, looked up each quotation. The findings themselves are unverified, and
+no reproduction was run.
+12 findings
+
+1. Missing PDB numeric fields leave indeterminate NVs that are copied into atom_fields
+   Kind:        undefined behavior, medium, definite
+   Looked up:   confirmed, Parser.xs line 2246
+   Code:        af.x = xv; af.y = yv; af.z = zv; af.have_xyz = have_xyz;
+                								af.occ = ov; af.have_occ = have_occ;
+                								af.b = bv; af.have_b = have_b;
+   Trigger:     Parse a short or malformed ATOM/HETATM record with atom_hashes enabled, where one or more coordinate, occupancy, or B-factor fields are absent or non-numeric.
+   Why:         xv, yv, zv, bv, and ov are declared without initializers at line 2185. fld_nv() leaves its output untouched when the field is absent or str2nv() fails. Although have_xyz, have_occ, and have_b prevent atom_hash() from using those fields as numbers, these assignments still read the indeterminate values, and ov is also passed by value to filer_atom(). For example, the record "ATOM      1  CA  ALA A   1\n" reaches these assignments with all five NVs indeterminate. The corresponding mmCIF reader avoids this by initializing its NVs to zero.
+   Correction:  Initialize the declaration to NV xv = 0, yv = 0, zv = 0, bv = 0, ov = 0;, or condition the assignments on the relevant have_* flags.
+   Reproduce:   (none)
+
+2. A one-digit PDB charge is not normalized and changes when converted through mmCIF
+   Kind:        wrong behavior, medium, definite
+   Looked up:   confirmed, Parser.xs line 1241
+   Code:        if (n == 2 && (s[0] == '+' || s[0] == '-')) {
+                		swap[0] = s[1];
+                		swap[1] = s[0];
+                		s = swap;
+                	}
+   Trigger:     A PDB ATOM record with a single nonzero digit in the charge field, such as column 79 containing '1' and column 80 blank, is converted to mmCIF and read again.
+   Why:         pdb_charge() accepts the one-character field and returns it unchanged as "1". cv_cif_charge() consequently writes the numeric mmCIF value 1. cif_charge() reads that value as positive one and returns the PDB spelling "1+". Thus the atom's charge changes from "1" to "1+" across the conversion, contrary to the conversion guarantee and to cv_cif_charge()'s statement that a bare digit means that many plus.
+   Correction:  Normalize a one-digit, nonzero PDB charge in pdb_charge() by using swap to return the digit followed by '+', just as the corresponding mmCIF numeric charge is normalized.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser;
+                my $line = sprintf '%-80s', 'ATOM      1  CA  ALA A   1';
+                substr($line, 78, 2) = '1 ';
+                my $r = Chem::Structure::Parser::_parse_string($line, {});
+                die "bare digit was not normalized\n" if ($r->{charge}[0] // '') eq '1';
+
+3. The PDB charge validator accepts a bare sign as a charge
+   Kind:        wrong behavior, medium, definite
+   Looked up:   confirmed, Parser.xs line 607
+   Code:        return digits <= 1 && signs <= 1;
+   Trigger:     A PDB record whose trimmed columns 79-80 consist solely of '+' or '-'.
+   Why:         For a one-character sign, digits is zero and signs is one, so charge_ok() returns true. pdb_charge() therefore exposes "+" or "-" as the atom's charge. Neither is a charge under the stated digit-and-sign rule; charge_ok() is documented to treat a field that is not a charge like a blank field.
+   Correction:  Accept a one-character field only when it is a digit, and a two-character field only when it contains exactly one digit and one sign. In particular, require digits == 1 rather than merely bounding digits and signs.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser;
+                my $line = sprintf '%-80s', 'ATOM      1  CA  ALA A   1';
+                substr($line, 78, 2) = '+ ';
+                my $r = Chem::Structure::Parser::_parse_string($line, {});
+                die "bare sign accepted as a charge\n" if ($r->{charge}[0] // '') eq '+';
+
+4. The mmCIF charge reader passes through one-character non-charges
+   Kind:        wrong behavior, medium, definite
+   Looked up:   confirmed, Parser.xs line 2681
+   Code:        if (n > 2) return 0;
+   Trigger:     An _atom_site.pdbx_formal_charge value that is a single non-numeric character, such as X or +.
+   Why:         The non-integer path rejects only values longer than two characters, then memcpy() returns the input unchanged. Consequently a value of X becomes the atom charge "X". The comment and the documented compatibility exception cover a two-character field that might already use PDB spelling; a one-character X is not such a spelling. The PDB reader correctly rejects the analogous field, so the two readers also disagree on this input.
+   Correction:  In the non-integer path, return no charge unless n == 2, retaining the existing two-character pass-through and the special handling of 0+ and 0-.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser;
+                my $cif = <<'CIF';
+                data_x
+                loop_
+                _atom_site.group_PDB
+                _atom_site.id
+                _atom_site.type_symbol
+                _atom_site.label_atom_id
+                _atom_site.label_comp_id
+                _atom_site.label_asym_id
+                _atom_site.label_seq_id
+                _atom_site.Cartn_x
+                _atom_site.Cartn_y
+                _atom_site.Cartn_z
+                _atom_site.occupancy
+                _atom_site.B_iso_or_equiv
+                _atom_site.pdbx_formal_charge
+                ATOM 1 C CA ALA A 1 0 0 0 1 0 X
+                CIF
+                my $r = Chem::Structure::Parser::_parse_cif_string($cif, {});
+                die "one-character non-charge passed through\n" if ($r->{charge}[0] // '') eq 'X';
+
+5. A split free-base residue is demoted using only the current run's atoms
+   Kind:        wrong behavior, medium, definite
+   Looked up:   confirmed, Parser.xs line 4726
+   Code:        			if (!backbone) {
+                				R->type = RT_LIGAND;
+                				R->one = '\0';
+                				R->modified = FALSE;
+                			}
+   Trigger:     Two GUA runs with the same model, chain and residue key, where one run contains P and the other contains only N1, with another residue between the runs so that assemble processes them separately.
+   Why:         Runs sharing a residue key are merged, but this branch runs separately for every run. If the first GUA run contains P, it remains a nucleotide; the later N1-only run has no backbone and changes the already merged residue to a ligand, even though the residue's accumulated atoms include P. Reversing the runs is also wrong: the first run demotes it and a later backbone cannot restore it. The example leaves type = 'ligand' for a residue that has both P and N1.
+   Correction:  Accumulate a seen-sugar/phosphate flag over every run of the residue and decide whether it is a free base only after all runs have been gathered, or otherwise make later runs able to restore the nucleotide classification.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser;
+                my $z = [0, 0, 0];
+                my $p = {
+                  res_first => [0, 1, 2], res_last => [0, 1, 2],
+                  chain => ['A', 'A', 'A'], resname => ['GUA', 'ALA', 'GUA'],
+                  resseq => [1, 2, 1], icode => ['', '', ''],
+                  het => [0, 0, 0], model => [1, 1, 1],
+                  sx => $z, sy => $z, sz => $z, n_xyz => [1, 1, 1],
+                  sb => $z, n_b => [1, 1, 1], res_apart => [0, 0, 0],
+                  name => ['P', 'CA', 'N1'], x => $z, y => $z, z => $z,
+                  element => ['P', 'C', 'N'],
+                };
+                my $stats = {};
+                my $out = Chem::Structure::Parser::_assemble($p, 0, $stats);
+                print $out->{1}{chains}{A}{residues}{1}{type}, "\n"; # ligand, despite the P atom
+
+6. Unknown residues are classified as ions before all their runs have been counted
+   Kind:        wrong behavior, medium, definite
+   Looked up:   confirmed, Parser.xs line 4712
+   Code:        			R->type = (NAME_LISTED(rns, rnn, ion_res)
+                			           || (R->n_atoms == 1 && asm_eq_nocase(es, en, rns, rnn))) ? RT_ION : RT_LIGAND;
+                		}
+   Trigger:     An unknown residue named BH with two runs sharing one residue key: a one-atom run whose element is BH, then, after an intervening ALA, another run containing an O atom.
+   Why:         The first BH run increments R->n_atoms to 1, and because the element and residue names agree, the residue becomes RT_ION. The second run raises n_atoms to 2, but the enclosing R->type == RT_OTHER test is now false, so the classification is never revisited. The final two-atom residue is reported as an ion, contrary to the stated rule that the single-atom case is what makes an otherwise unknown residue an ion.
+   Correction:  Defer the RT_OTHER classification until all runs have been merged, or recompute it as further runs arrive using the final residue contents. If alternate conformers are meant to remain one atom, use the distinct-atom count rather than the record count as well.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser;
+                my $z = [0, 0, 0];
+                my $p = {
+                  res_first => [0, 1, 2], res_last => [0, 1, 2],
+                  chain => ['A', 'A', 'A'], resname => ['BH', 'ALA', 'BH'],
+                  resseq => [1, 2, 1], icode => ['', '', ''],
+                  het => [1, 0, 1], model => [1, 1, 1],
+                  sx => $z, sy => $z, sz => $z, n_xyz => [1, 1, 1],
+                  sb => $z, n_b => [1, 1, 1], res_apart => [0, 0, 0],
+                  name => ['X', 'CA', 'O'], x => $z, y => $z, z => $z,
+                  element => ['BH', 'C', 'O'],
+                };
+                my $stats = {};
+                my $out = Chem::Structure::Parser::_assemble($p, 0, $stats);
+                my $r = $out->{1}{chains}{A}{residues}{1};
+                print "$r->{type} $r->{n_atoms}\n"; # ion 2
+
+7. mmCIF salt bridges are misfiled as PDB LINK records
+   Kind:        wrong behavior, medium, definite
+   Looked up:   confirmed, lib/Chem/Structure/Parser.pm line 3600
+   Code:        		next if $type eq 'hydrog';
+                		push @{ $info->{link} }, {
+                			name1    => $r->{ptnr1_label_atom_id}, resname1 => _cif_ptnr($r, 1, 'comp_id'),
+   Trigger:     An mmCIF _struct_conn row with conn_type_id = saltbr, for example a LYS NZ to ASP OD1 salt bridge.
+   Why:         Every struct_conn type other than disulf and hydrog is appended to $info->{link}. A saltbr row is a noncovalent salt bridge, not the covalent or coordination connectivity represented by a PDB LINK record, so this produces a spurious link. The corresponding PDB file has no LINK record for that interaction, making the annotations format-dependent. Unknown connection types are likewise silently accepted as links.
+   Correction:  Do not add saltbr rows to link. Map only the struct_conn connection types that correspond to PDB LINK connectivity, and either expose salt bridges separately or leave them out with the other non-LINK annotations.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser;
+                my $p = {
+                    cif_loops => {
+                        _struct_conn => [ {
+                            conn_type_id          => 'saltbr',
+                            ptnr1_label_atom_id   => 'NZ',
+                            ptnr1_auth_comp_id    => 'LYS',
+                            ptnr1_auth_asym_id    => 'A',
+                            ptnr1_auth_seq_id     => '5',
+                            ptnr2_label_atom_id   => 'OD1',
+                            ptnr2_auth_comp_id    => 'ASP',
+                            ptnr2_auth_asym_id    => 'B',
+                            ptnr2_auth_seq_id     => '8',
+                            pdbx_dist_value       => '2.8',
+                        } ],
+                    },
+                };
+                my $info = {};
+                Chem::Structure::Parser::_parse_cif_meta($info, $p);
+                print scalar @{ $info->{link} }, "\n";  # 1: the salt bridge was filed as a LINK
+
+8. Gap arithmetic can overflow signed IV on extreme mmCIF residue numbers
+   Kind:        undefined behavior, medium, possible
+   Looked up:   confirmed, Parser.xs line 4487
+   Code:        		const IV first = w->nums[0], last = w->nums[nnum - 1];
+                		qsort(w->nums, nnum, sizeof(IV), cv_iv_cmp);
+                		for (k = 0; k < nnum; k++)
+                			if (k == 0 || w->nums[k] != w->nums[ndist - 1]) w->nums[ndist++] = w->nums[k];
+                		budget = last - first + 1 - (IV)ndist;
+   Trigger:     On a perl with 64-bit IVs, a chain whose first and last numbered polymer residues are -9223372036854775808 and 9223372036854775807.
+   Why:         With those two residue numbers, last - first overflows IV before the budget is computed, which is signed-integer undefined behavior. The jump calculation at line 4501, bn - an - 1, overflows for the same pair. The PDB fixed-width field cannot contain these values, but an mmCIF sequence-number field can contain the text; whether a file reaches this depends on numeric validation in the unsupplied reader. The direct _assemble input below reaches the arithmetic without any earlier guard in assemble.
+   Correction:  Calculate spans and jumps with checked arithmetic. Reject a span that cannot be represented before subtracting, and use the same checked calculation for bn - an - 1 rather than allowing either signed subtraction to overflow.
+   Reproduce:   use strict;
+                use warnings;
+                use Config;
+                use Chem::Structure::Parser;
+                die "this example needs 64-bit IVs\n" if $Config{ivsize} < 8;
+                my $z = [0, 0];
+                my $p = {
+                  res_first => [0, 1], res_last => [0, 1],
+                  chain => ['A', 'A'], resname => ['ALA', 'GLY'],
+                  resseq => ['-9223372036854775808', '9223372036854775807'],
+                  icode => ['', ''], het => [0, 0], model => [1, 1],
+                  sx => $z, sy => $z, sz => $z, n_xyz => [1, 1],
+                  sb => $z, n_b => [1, 1], res_apart => [0, 0],
+                  name => ['CA', 'CA'], x => $z, y => $z, z => $z,
+                  element => ['C', 'C'],
+                };
+                my $stats = {};
+                my $out = Chem::Structure::Parser::_assemble($p, 0, $stats);
+
+9. The base-pair provenance comment falsely says 5MC and 2MG are absent from res_lookup
+   Kind:        documentation, low, definite
+   Looked up:   confirmed, Parser.xs line 6375
+   Code:        Run that way the rule finds all 1354 and misses none.  The other eighteen of the
+                1372 are not pairs this can see at all, for two reasons that are both about the
+                file rather than the geometry.  Eleven have a modified base on one side -- 5MC,
+                2MG, BRU, DDG -- which res_lookup() does not spell, so they have no
+                single-letter code to match the table with.  The other seven are in 1D61 and
+   Trigger:     Reading the comment alongside the res_lookup cases for 5MC and 2MG.
+   Why:         res_lookup explicitly maps 5MC to C and 2MG to G, so these two named examples do have single-letter codes. They are nevertheless invisible to bases_find because ring_defs has no entries for their residue keys; the comment gives the wrong reason. The similar statement at lines 6434-6435 that a modified base has no single-letter code is also contradicted by those table entries.
+   Correction:  State that the affected modified bases are excluded because their residue names have no aromatic-ring definition, and distinguish them from modified names such as BRU and DDG that res_lookup actually does not spell.
+   Reproduce:   (none)
+
+10. The id fallback does not strip the recognized .pdbN suffix
+   Kind:        wrong behavior, low, definite
+   Looked up:   confirmed, lib/Chem/Structure/Parser.pm line 2769
+   Code:        	# every suffix _detect_format() reads a format from: '2abc.pdbx' came back
+                	# as the id 2ABC.PDBX
+                	$base =~ s/\.(pdb|ent|cif|mmcif|pdbx)\z//i;
+   Trigger:     A PDB file named 1abc.pdb1 whose HEADER supplies no id code.
+   Why:         _format_of_name explicitly recognizes .pdb followed by digits as a PDB suffix, but _id_from omits that alternative. Thus 1abc.pdb1 is read as PDB but its fallback id becomes 1ABC.PDB1 rather than 1ABC. This also contradicts the comment that every suffix used for format detection is stripped.
+   Correction:  Include pdb\d+ in the suffix-removal expression, for example /\.(pdb|ent|pdb\d+|cif|mmcif|pdbx)\z/i.
+   Reproduce:   use strict;
+                use warnings;
+                use Chem::Structure::Parser qw(structure_info);
+                my $file = '1abc.pdb1';
+                open my $fh, '>', $file or die $!;
+                print {$fh} "END\n";
+                close $fh or die $!;
+                my $info = structure_info($file, meta => 0, features => 0);
+                print "$info->{id}\n";  # 1ABC.PDB1 instead of 1ABC
+                unlink $file or die $!;
+
+11. Sphere-point memory comment doubles the quadmath size twice
+   Kind:        documentation, low, definite
+   Looked up:   confirmed, lib/Chem/Structure/Parser.pm line 1401
+   Code:        	# the upper bound is memory rather than accuracy: a sphere point is three
+                	# NVs, so ten million of them is 240 MB on a double perl and four times that
+                	# on a quadmath one, for an atom whose area is one number
+   Trigger:     The memory estimate for points = 10000000 on a perl whose NV is __float128.
+   Why:         Three 8-byte doubles per point give 240,000,000 bytes for ten million points. Three 16-byte __float128 NVs give 480,000,000 bytes, which is twice that amount, not four times. The comment's stated quadmath cost is therefore wrong by a factor of two.
+   Correction:  Say that the quadmath case is about 480 MB, or twice the double case.
+   Reproduce:   (none)
+
+12. The SASA documentation calls the 1.4 angstrom probe radius a diameter
+   Kind:        documentation, low, definite
+   Looked up:   confirmed, lib/Chem/Structure/Parser.pm line 5947
+   Code:        A water molecule is a sphere about 1.4 A across, which is where the default
+                probe comes from; rolling a larger one gives a larger surface, because it cannot
+                reach into the dips. C<< probe =E<gt> 0 >> gives the van der Waals surface, which is the
+   Trigger:     Reading structure_sasa's explanation of the default probe.
+   Why:         The probe option and mdtraj's 0.14 nm value are radii. Saying that the water sphere is 1.4 A 'across' describes a 1.4 A diameter, hence a 0.7 A radius, and contradicts the calculation being documented.
+   Correction:  Describe water as a sphere of radius about 1.4 A, or equivalently about 2.8 A across.
+   Reproduce:   (none)

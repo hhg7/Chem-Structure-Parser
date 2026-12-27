@@ -103,6 +103,43 @@ sub bonded {
 }
 
 #--------
+# A residue written in two runs with another between them is one residue -- gemmi
+# 0.7.5 reads the GUA below as one residue of two atoms -- and is what all of its
+# atoms make it, whichever run they are in.  Each run used to be judged alone.
+#--------
+{
+	my $ala = atoms('ATOM  ', 'A', 'ALA', 2, qw(N CA C O));
+	my $run = sub {#one atom, with its element given, which atoms() works out from the name
+		my ($resname, $name, $el) = @_;
+		return sprintf("%-6s%5d %-4s %3s A%4d    %8.3f%8.3f%8.3f%6.2f%6.2f          %2s\n",
+			'HETATM', 1, " $name", $resname, 1, 0, 0, 0, 1, 20, $el);
+	};
+	for my $name (qw(ADE CYT GUA THY URI)) {
+		my ($p, $n) = ($run->($name, 'P', 'P'), $run->($name, 'N1', 'N'));
+		for my $w ([ 'phosphate first', $p . $ala . $n, 'nucleotide' ],
+		           [ 'phosphate last',  $n . $ala . $p, 'nucleotide' ],
+		           [ 'no phosphate',    $n . $ala . $run->($name, 'C2', 'C'), 'ligand' ]) {
+			my ($what, $text, $type) = @$w;
+			for my $atoms (1, 0) {
+				my $r = structure_info_string($text, atoms => $atoms, features => 0)->{chains}{A}{residues}{1};
+				is($r->{n_atoms}, 2, "$name in two runs, $what, atoms => $atoms: one residue");
+				is($r->{type}, $type, "... a $type");
+			}
+		}
+	}
+	# an unknown residue is an ion if it is one atom of the element it is named for
+	my ($bh, $o) = ($run->('BH', 'BH', 'BH'), $run->('BH', 'O', 'O'));
+	for my $w ([ 'alone', $bh . $ala, 'ion' ], [ 'with an O after the ALA', $bh . $ala . $o, 'ligand' ],
+	           [ 'with an O beside it', $bh . $o . $ala, 'ligand' ]) {
+		my ($what, $text, $type) = @$w;
+		for my $atoms (1, 0) {
+			is(structure_info_string($text, atoms => $atoms, features => 0)->{chains}{A}{residues}{1}{type},
+				$type, "a BH $what, atoms => $atoms, is a $type");
+		}
+	}
+}
+
+#--------
 # A HETATM residue with an amino acid's name is a modified residue when it is
 # part of the polymer, and a free amino acid bound in a site when it comes
 # after the polymer's end without being bonded to it.

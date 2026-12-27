@@ -1372,7 +1372,7 @@ The solvent-accessible surface and nothing else: the same calculation
 hash and writes the per-atom, per-residue and per-chain surfaces into `$info`
 the same way. `store`, `probe` and `points` are the options it takes.
 
-A water molecule is a sphere about 1.4 A across, which is where the default
+A water molecule is a sphere about 1.4 A in radius, which is where the default
 probe comes from; rolling a larger one gives a larger surface, because it cannot
 reach into the dips. `probe => 0` gives the van der Waals surface, which is the
 smallest of them.
@@ -1737,8 +1737,8 @@ unmodified bases. The defaults find all 1354 and miss none:
   candidate 2.6983 Å, with the stacked contacts proper beginning near 3.0 Å.
 
 The eighteen pairs it does not see are not geometry. Eleven have a modified base
-on one side — `5MC`, `2MG`, `BRU`, `DDG` — which has no single-letter code to
-match the table with. The other seven are in entries whose asymmetric unit holds
+on one side — `5MC`, `2MG`, `BRU`, `DDG` — whose ring atoms this has no table
+for, so it is not looked at. The other seven are in entries whose asymmetric unit holds
 one strand of a self-complementary duplex and whose second strand is a
 crystallographic symmetry mate: this reads the coordinates as deposited, where
 the two are thirty and forty angstrom apart.
@@ -2360,8 +2360,8 @@ says which atoms those are.
 
 So the columns are read as columns. SEQRES takes 20-70 and no more; an element
 field that is not letters is not an element and the atom name is used instead;
-a charge field that is not a digit and a sign reads as the empty string a blank
-one would have given; a `HELIX` length that is not a number reads as empty; and
+a charge field that is not a digit and a sign, or a digit alone, which is that
+many plus, reads as the empty string a blank one would have given; a `HELIX` length that is not a number reads as empty; and
 a record whose columns 73-80 hold nothing but the entry id and a line number is
 cut there before any field past column 72 is read — the text records, the
 REMARKs, a revision's list of records, the comments of `SEQADV` and `MODRES`,
@@ -2514,4 +2514,4 @@ the same terms as Perl itself.
 
 # Thanks
 
-Most of this was done with the help of Claude models, which was paid for by the University of Idaho's IMCI.
+Most of this was done with the help of Claude models and Kimi 3.1 Pro, which was paid for by the University of Idaho's IMCI.

@@ -873,4 +873,40 @@ PDB
 	is($r->{atoms}{CG}{charge}, '0', "and so is '-0', written sign first");
 }
 
+# --- a charge field with only half of a charge in it -------------------------
+#
+# gemmi 0.7.5's read_pdb_string() on each of these records: a digit alone is
+# that many plus, a sign alone is no charge.  Its make_structure_from_block()
+# refuses a pdbx_formal_charge that is not an integer ("not an integer: +"), so
+# the bare sign this used to pass through made convert() write an mmCIF file
+# that gemmi would not open.  The digit read as '1' from the PDB file and as
+# '1+' from the mmCIF one made of it.
+{
+	my $charge = sub {
+		my ($text, $format) = @_;
+		my $i = structure_info_string($text, format => $format, features => 0);
+		return $i->{chains}{A}{residues}{1}{atoms}{CA}{charge};
+	};
+	my $rec = 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 10.00           C';
+	for my $w ([ '1 ', '1+' ], [ ' 1', '1+' ], [ '9 ', '9+' ], [ '0 ', '0' ],
+	           [ '+ ', '' ], [ ' -', '' ], [ '++', '' ], [ '1+', '1+' ], [ '-2', '2-' ]) {
+		my ($field, $is) = @$w;
+		my $pdb = "$rec$field\nEND\n";
+		is($charge->($pdb, 'pdb'), $is, "columns 79-80 of '$field' are a charge of '$is'");
+		convert(\$pdb, \my $cif, from => 'pdb', to => 'mmcif');
+		is($charge->($cif, 'mmcif'), $is, '... which the mmCIF file made of it says too');
+		convert(\$cif, \my $back, from => 'mmcif', to => 'pdb');
+		is($charge->($back, 'pdb'), $is, '... and the PDB file made of that');
+	}
+	# the same rule on the mmCIF side, where the field is free text
+	for my $w ([ 'X', '' ], [ '+', '' ], [ '-', '' ], [ 'DR', '' ], [ '++', '' ], [ '1x', '' ],
+	           [ '1', '1+' ], [ '-1', '1-' ], [ '2-', '2-' ], [ '0+', '0' ]) {
+		my ($field, $is) = @$w;
+		my $cif = "data_x\nloop_\n" . join('', map { "_atom_site.$_\n" } qw(group_PDB id
+			type_symbol label_atom_id label_comp_id auth_asym_id auth_seq_id Cartn_x Cartn_y
+			Cartn_z pdbx_formal_charge)) . "ATOM 1 C CA ALA A 1 0 0 0 $field\n";
+		is($charge->($cif, 'mmcif'), $is, "a pdbx_formal_charge of $field is a charge of '$is'");
+	}
+}
+
 done_testing();

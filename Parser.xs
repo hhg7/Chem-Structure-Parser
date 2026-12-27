@@ -592,7 +592,8 @@ static bool fld_nv(const char *CSP_RESTRICT line, STRLEN llen, STRLEN from, STRL
 
 /*charge_ok() -- columns 79-80 hold a digit and a sign, '1+' as the format
 writes it and '+1' as some programs do (4byf and 4ui0 in PDBbind v2020 write
-'-1'; the caller turns those round).  A file old enough to keep the entry id
+'-1'; the caller turns those round), or a digit alone, which gemmi 0.7.5 reads
+as that many plus.  A sign alone is no charge there either.  A file old enough to keep the entry id
 in columns 73-80 has the tail of it here instead, and 'DR' is not a charge, nor
 is '09'.  A field that is not one reads as the empty string a blank field would
 have given, which is the answer for "the file does not say".*/
@@ -604,7 +605,7 @@ static bool charge_ok(const char *CSP_RESTRICT s, STRLEN n){
 		else if (s[i] == '+' || s[i] == '-') signs++;
 		else return 0;
 	}
-	return digits <= 1 && signs <= 1;
+	return digits == 1 && signs <= 1;
 }
 
 /*nv_is_finite() -- x - x is 0 for a finite x and NaN for a NaN or an infinity,
@@ -1226,8 +1227,9 @@ static HV *opt_chains(pTHX_ HV *CSP_RESTRICT opts){
 }
 
 /*columns 79-80 as the PDB reader spells a charge: nothing unless the field is
-one (see charge_ok()), a sign written first turned round, and a zero without its
-sign.  swap is room for the turned-round spelling, which *out then points at.
+one (see charge_ok()), a sign written first turned round, a digit alone given
+its plus, and a zero without a sign.  swap is room for a spelling that is not
+the file's own, which *out then points at.
 
 '-1' is '1-' written sign first, and is spelled the way the format and the mmCIF
 reader spell it, so that 4byf's O-1 atoms carry the same charge from either
@@ -1242,6 +1244,11 @@ static STRLEN pdb_charge(const char *CSP_RESTRICT line, STRLEN llen, char *CSP_R
 		swap[0] = s[1];
 		swap[1] = s[0];
 		s = swap;
+	} else if (n == 1 && s[0] != '0') {
+		swap[0] = s[0];
+		swap[1] = '+';
+		s = swap;
+		n = 2;
 	}
 	if (n == 2 && s[0] == '0') n = 1;
 	*out = s;
@@ -1675,9 +1682,7 @@ static void cv_cif_iv(pTHX_ SV *CSP_RESTRICT o, bool have, IV v){
 }
 
 /*a charge in the PDB spelling the readers hand back, as mmCIF's signed integer:
-'1-' is -1, '2+' is 2 and '0' is 0.  Anything else is what cif_charge() passes
-through as it stands, and goes across as it stands, so that it reads back as
-itself.  A bare digit, which a PDB file can write, is that many plus.*/
+'1-' is -1, '2+' is 2 and '0' is 0.  No charge is the empty string, written '?'.*/
 static bool cv_cif_charge(pTHX_ SV *CSP_RESTRICT o, const char *CSP_RESTRICT s, STRLEN n){
 	char t[3];
 	if (n == 2 && isDIGIT((unsigned char)s[0]) && (s[1] == '+' || s[1] == '-')) {
@@ -2660,9 +2665,9 @@ static bool cif_nv(const char *CSP_RESTRICT s, STRLEN n, NV *CSP_RESTRICT out){
 }
 
 /*mmCIF writes a formal charge as a signed integer and PDB as a magnitude
-followed by its sign, so -1 there is "1-" here.  A value of two characters that
-is not an integer is passed through: some writers already put the PDB spelling
-in this field.
+followed by its sign, so -1 there is "1-" here.  A value that is not an integer
+is passed through when it is the PDB spelling, which some writers put in this
+field, and is no charge otherwise: charge_ok() is the rule for both readers.
 
 A charge of zero comes back as "0" rather than as nothing, because the two are
 different answers and the PDB reader keeps them apart: "the field was blank"
@@ -2674,14 +2679,14 @@ static STRLEN cif_charge(const char *CSP_RESTRICT s, STRLEN n, char *CSP_RESTRIC
 	IV c;
 	if (n == 0) return 0;
 	if (!str2iv(s, n, &c)) {
-	/*Passed through only when it could be the PDB spelling, which is two
-	columns wide.  Anything longer is not a charge, and was cut to its first
-	two characters: an integer too wide for an IV -- twenty digits of one, or
-	ten on a 32-bit perl -- came back as "-9".*/
-		if (n > 2) return 0;
+	/*charge_ok() refuses anything over two characters, which includes an
+	integer too wide for an IV -- twenty digits of one, or ten on a 32-bit
+	perl.  What it passes here is a digit and then a sign: str2iv() took a digit
+	alone and a sign written first.*/
+		if (!charge_ok(s, n)) return 0;
 		//and a zero has no sign in that spelling either: '0-' reads as the '0'
 		//the PDB reader gives for 4iu3's '0-'
-		if (n == 2 && s[0] == '0' && (s[1] == '+' || s[1] == '-')) { buf[0] = '0'; return 1; }
+		if (s[0] == '0') { buf[0] = '0'; return 1; }
 		memcpy(buf, s, n);
 		return n;
 	}
@@ -4293,11 +4298,14 @@ typedef struct {
 	SV *rn, *num, *ic, *cid, *het, *atoms, *order;
 	size_t chain;//index of its chain
 	UV i0, i1;//its first run's atoms, which is where asm_xyz() looks
+	SSize_t ri;//where its first run's identity is in the parse's arrays
 	UV n_atoms, nc, nb;//records, and the ones with coordinates and with a B-factor
 	NV sx, sy, sz, sb;//the sums the centre and b_mean are taken from
 	unsigned char type;//RT_*
 	char one;//its letter; '\0' when it has none
 	bool het_b, standard, modified, is_free;
+	bool base;//one of free_base_res[], so a nucleotide only if backbone is set
+	bool backbone;//one of its runs has a sugar or phosphate atom; looked for only if base
 } asm_res;
 
 //one chain, while its residues are gathered
@@ -4665,7 +4673,7 @@ static HV *assemble(pTHX_ HV *CSP_RESTRICT p, bool want_atoms, HV *CSP_RESTRICT 
 				R->key = key;
 				R->rn = rn; R->num = num; R->ic = ic; R->cid = cid; R->het = hs;
 				R->chain = c;
-				R->i0 = i0; R->i1 = i1;
+				R->i0 = i0; R->i1 = i1; R->ri = ri;
 				R->het_b = is_het;
 				if (res_lookup(rns, rnn, &info)) {
 					R->type = info.type;
@@ -4674,6 +4682,7 @@ static HV *assemble(pTHX_ HV *CSP_RESTRICT p, bool want_atoms, HV *CSP_RESTRICT 
 					R->type = RT_OTHER;
 					R->one = '\0';
 				}
+				R->base = R->type == RT_NUC && NAME_LISTED(rns, rnn, free_base_res);
 				R->standard = NAME_LISTED(rns, rnn, std_res);
 				R->modified = (R->type == RT_AA || R->type == RT_NUC) && !R->standard;
 				if (src.atoms) {
@@ -4703,31 +4712,37 @@ static HV *assemble(pTHX_ HV *CSP_RESTRICT p, bool want_atoms, HV *CSP_RESTRICT 
 			n_het += n;
 		}
 
-		//the type of a residue the table does not know, now its atoms are counted
-		if (R->type == RT_OTHER) {
-			SV *el = src.atoms ? asm_field(aTHX_ &src, (SSize_t)i0, "element", 7, NULL)
-			                   : asm_at(aTHX_ elem, ri);
-			STRLEN en = 0;
-			const char *es = SvTRUE(el) ? SvPV_const(el, en) : "";
-			R->type = (NAME_LISTED(rns, rnn, ion_res)
-			           || (R->n_atoms == 1 && asm_eq_nocase(es, en, rns, rnn))) ? RT_ION : RT_LIGAND;
-		}
-		//a free base: a nucleotide's name and no sugar or phosphate in this run
-		if (R->type == RT_NUC && NAME_LISTED(rns, rnn, free_base_res)) {
-			bool backbone = FALSE;
-			for (UV i = i0; i <= i1 && !backbone; i++) {
+		//a nucleotide's name that may be a free base: a sugar or phosphate in any run settles it
+		if (R->base) {
+			for (UV i = i0; i <= i1 && !R->backbone; i++) {
 				SV *nm = asm_field(aTHX_ &src, (SSize_t)i, "name", 4, src.name);
 				STRLEN nn;
 				const char *ns;
 				if (!SvOK(nm)) continue;
 				ns = SvPV_const(nm, nn);
-				backbone = asm_backbone_name(ns, nn);
+				R->backbone = asm_backbone_name(ns, nn);
 			}
-			if (!backbone) {
-				R->type = RT_LIGAND;
-				R->one = '\0';
-				R->modified = FALSE;
-			}
+		}
+	}
+
+	/*the two types that depend on what atoms a residue has, settled only now that
+	every run is in.  Settled run by run, a GUA with its P in one run and its base
+	in the next was a ligand, and a two-atom residue whose first run was one atom
+	of the element it is named for was an ion.*/
+	for (k = 0; k < nres; k++) {
+		asm_res *CSP_RESTRICT R = w.res + k;
+		if (R->type == RT_OTHER) {
+			SV *el = src.atoms ? asm_field(aTHX_ &src, (SSize_t)R->i0, "element", 7, NULL)
+			                   : asm_at(aTHX_ elem, R->ri);
+			STRLEN en = 0, rnn;
+			const char *es = SvTRUE(el) ? SvPV_const(el, en) : "";
+			const char *rns = asm_pv(aTHX_ R->rn, &rnn);
+			R->type = (NAME_LISTED(rns, rnn, ion_res)
+			           || (R->n_atoms == 1 && asm_eq_nocase(es, en, rns, rnn))) ? RT_ION : RT_LIGAND;
+		} else if (R->base && !R->backbone) {
+			R->type = RT_LIGAND;
+			R->one = '\0';
+			R->modified = FALSE;
 		}
 	}
 
@@ -6375,8 +6390,8 @@ Two bases are a pair when both of the following hold.
 Run that way the rule finds all 1354 and misses none.  The other eighteen of the
 1372 are not pairs this can see at all, for two reasons that are both about the
 file rather than the geometry.  Eleven have a modified base on one side -- 5MC,
-2MG, BRU, DDG -- which res_lookup() does not spell, so they have no
-single-letter code to match the table with.  The other seven are in 1D61 and
+2MG, BRU, DDG -- which ring_defs() has no ring atoms for, so bases_find() never
+has them to pair.  The other seven are in 1D61 and
 2O1I, whose asymmetric unit holds one strand of a self-complementary duplex and
 whose second strand is a crystallographic symmetry mate: the annotation names
 both strands with the same chain and the same residue numbers, and the two are
@@ -6431,8 +6446,9 @@ typedef struct {
 /*The bases, out of the rings pi_stacking() already knows how to find.  A purine
 has two rings and only the six-membered one is here, because it is the one both
 purines and pyrimidines have and the one every atom in the table above hangs
-off.  A modified base has no single-letter code and so is not a base here; that
-is the eighteen pairs the header comment accounts for.*/
+off.  A modified base is not in ring_defs() and so is not a base here, whether
+or not res_lookup() has a letter for it; that is eleven of the eighteen pairs the
+header comment accounts for.*/
 static UV bases_find(pTHX_ structset *CSP_RESTRICT s, base_t *CSP_RESTRICT *CSP_RESTRICT out){
 	const ring_t *rings;
 	base_t *b = NULL;

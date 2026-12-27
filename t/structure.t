@@ -331,7 +331,9 @@ is(scalar @{ $info->{stats}{center} }, 3, 'and a centre');
 	close $in or die "Can't close '$data/bare.pdb': '$!'";
 	for my $w ([ 'pdb1abc.ent',         '1ABC',           "the archive's pdb1abc.ent is 1ABC" ],
 	           [ 'pdbfixer_output.pdb', 'PDBFIXER_OUTPUT', 'and a name that only begins with pdb keeps it' ],
-	           [ '2abc.pdbx',           '2ABC',           'a .pdbx is a suffix like the others' ]) {
+	           [ '2abc.pdbx',           '2ABC',           'a .pdbx is a suffix like the others' ],
+	           [ '1abc.pdb1',           '1ABC',           'and so is the .pdb1 of a biological assembly' ],
+	           [ 'pdb1abc.PDB12',       '1ABC',           '... with any number, in either case' ]) {
 		my ($name, $id, $why) = @$w;
 		open my $out, '>', "$dir/$name" or die "Can't open '$dir/$name' with mode '>': '$!'";
 		print {$out} $text;
